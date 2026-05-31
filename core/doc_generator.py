@@ -11,7 +11,7 @@ from .docx_utils import (
     add_tc_entry,
     coerce_dict_list,
     apply_all_docx_fixes,
-    post_process_docx_bytes,
+    finalize_docx_for_download,
     sanitize_inline_text,
     sanitize_paragraph_lines,
     set_run_fonts,
@@ -455,7 +455,7 @@ class ProfessionalPKLGenerator:
         output = io.BytesIO()
         self.document.save(output)
         output.seek(0)
-        return post_process_docx_bytes(output.getvalue())
+        return finalize_docx_for_download(output.getvalue())
 
     def build_cover(self):
         title_specs = [

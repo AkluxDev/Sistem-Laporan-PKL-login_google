@@ -27,6 +27,7 @@ import shutil
 import os
 import copy
 import io
+import tempfile
 import base64
 import datetime as _dt
 import re
@@ -328,6 +329,158 @@ def post_process_docx_bytes(docx_bytes):
     return output.getvalue()
 
 
+def finalize_docx_for_download(docx_bytes):
+    """
+    Siapkan DOCX agar field daftar isi dan nomor halaman sudah terhitung.
+
+    Urutan:
+    1. Pastikan flag update/dirty tetap tertulis di XML.
+    2. Jika Microsoft Word + pywin32 tersedia, buka dokumen secara tersembunyi,
+       update semua field/TOC, repaginate, lalu save kembali.
+    3. Jika Word berhasil menghitung, bersihkan flag dirty/update-on-open agar
+       Word 2016/2019 tidak menghitung ulang saat file dibuka.
+    4. Jika Word tidak tersedia/gagal, fallback ke flag auto-update-on-open.
+    """
+    prepared = post_process_docx_bytes(docx_bytes)
+    updated, rendered = _update_docx_fields_with_microsoft_word(prepared)
+    if rendered:
+        return _clean_calculated_docx_bytes(updated)
+    return prepared
+
+
+def _update_docx_fields_with_microsoft_word(docx_bytes):
+    """
+    Update field menggunakan Microsoft Word COM automation jika tersedia.
+
+    Ini adalah satu-satunya cara lokal yang benar-benar menghitung nomor
+    halaman seperti Word, karena pagination tidak bisa dihitung akurat oleh
+    python-docx.
+    """
+    try:
+        import pythoncom
+        import win32com.client
+    except Exception:
+        return docx_bytes, False
+
+    word = None
+    doc = None
+
+    try:
+        pythoncom.CoInitialize()
+
+        with tempfile.TemporaryDirectory(prefix="pkl_docx_") as tmp_dir:
+            input_path = os.path.join(tmp_dir, "input.docx")
+            output_path = os.path.join(tmp_dir, "output.docx")
+
+            with open(input_path, "wb") as f:
+                f.write(docx_bytes)
+
+            word = win32com.client.DispatchEx("Word.Application")
+            word.Visible = False
+            word.DisplayAlerts = 0
+            try:
+                word.Options.UpdateFieldsAtPrint = True
+            except Exception:
+                pass
+
+            doc = word.Documents.Open(
+                input_path,
+                ConfirmConversions=False,
+                ReadOnly=False,
+                AddToRecentFiles=False,
+                Visible=False,
+            )
+
+            _word_update_all_fields(doc)
+            doc.Repaginate()
+            _word_update_all_fields(doc)
+
+            try:
+                doc.SaveAs2(output_path, FileFormat=16)
+            except Exception:
+                doc.SaveAs(output_path, FileFormat=16)
+            doc.Close(SaveChanges=False)
+            doc = None
+
+            with open(output_path, "rb") as f:
+                return f.read(), True
+
+    except Exception:
+        return docx_bytes, False
+    finally:
+        if doc is not None:
+            try:
+                doc.Close(SaveChanges=False)
+            except Exception:
+                pass
+        if word is not None:
+            try:
+                word.Quit()
+            except Exception:
+                pass
+        try:
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+
+def _clean_calculated_docx_bytes(docx_bytes):
+    """
+    Bersihkan DOCX yang sudah dihitung oleh Word.
+
+    Tujuannya agar Word versi lama tidak menjalankan update ulang saat open.
+    Nilai halaman yang sudah tersimpan oleh Word tetap ada di field result.
+    """
+    source = io.BytesIO(docx_bytes)
+    output = io.BytesIO()
+
+    with zipfile.ZipFile(source, 'r') as zin:
+        with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+
+                if item.filename == 'word/settings.xml':
+                    data = _remove_update_fields(data)
+                elif _is_word_xml_part_with_fields(item.filename):
+                    data = _remove_dirty_fields(data)
+
+                zout.writestr(item, data)
+
+    return output.getvalue()
+
+
+def _word_update_all_fields(doc):
+    try:
+        doc.Fields.Update()
+    except Exception:
+        pass
+
+    try:
+        for toc in doc.TablesOfContents:
+            toc.Update()
+            toc.UpdatePageNumbers()
+    except Exception:
+        pass
+
+    try:
+        for section in doc.Sections:
+            for header in section.Headers:
+                header.Range.Fields.Update()
+            for footer in section.Footers:
+                footer.Range.Fields.Update()
+    except Exception:
+        pass
+
+    try:
+        for story in doc.StoryRanges:
+            current = story
+            while current is not None:
+                current.Fields.Update()
+                current = current.NextStoryRange
+    except Exception:
+        pass
+
+
 def _is_word_xml_part_with_fields(filename):
     return (
         filename == 'word/document.xml'
@@ -368,6 +521,20 @@ def _inject_update_fields(settings_xml_bytes):
         return settings_xml_bytes
 
 
+def _remove_update_fields(settings_xml_bytes):
+    try:
+        tree = etree.fromstring(settings_xml_bytes)
+        w_ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+        update_fields_tag = f'{{{w_ns}}}updateFields'
+
+        for elem in list(tree.findall(update_fields_tag)):
+            tree.remove(elem)
+
+        return etree.tostring(tree, xml_declaration=True, encoding='UTF-8', standalone=True)
+    except Exception:
+        return settings_xml_bytes
+
+
 def _inject_dirty_fields(document_xml_bytes):
     """
     Inject dirty=true ke semua fldChar di document.xml bytes.
@@ -398,6 +565,23 @@ def _inject_dirty_fields(document_xml_bytes):
     
     except Exception as e:
         # Jika gagal parse, kembalikan data asli
+        return document_xml_bytes
+
+
+def _remove_dirty_fields(document_xml_bytes):
+    try:
+        tree = etree.fromstring(document_xml_bytes)
+
+        w_ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+        dirty_attr = f'{{{w_ns}}}dirty'
+        fld_lock_attr = f'{{{w_ns}}}fldLock'
+
+        for elem in tree.iter():
+            elem.attrib.pop(dirty_attr, None)
+            elem.attrib.pop(fld_lock_attr, None)
+
+        return etree.tostring(tree, xml_declaration=True, encoding='UTF-8', standalone=True)
+    except Exception:
         return document_xml_bytes
 
 
