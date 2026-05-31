@@ -234,18 +234,26 @@ class TocEngine:
         enable_flow_control(paragraph, keep_next=True, keep_lines=True)
         return paragraph
 
-    def insert_heading(self, text: str, level: int = 1):
+    def insert_heading(self, text: str, level: int = 1, page_break: bool = False):
         """
         Tambahkan satu paragraf heading dengan style native yang benar.
         """
         paragraph = self.document.add_paragraph()
         self.apply_heading_style(paragraph, level)
         
+        if page_break:
+            paragraph.paragraph_format.page_break_before = True
+
         # PENTING: Gunakan teks mentah, biarkan Word Style (Heading X)
         # yang mengatur font, ukuran, dan ketebalan secara native.
-        clean_text = " ".join((text or "").replace("\n", " ").split()).strip()
-        if clean_text:
-            paragraph.add_run(clean_text)
+        # Preserve \n as soft returns for document while keeping one TOC entry.
+        text_lines = (text or "").split("\n")
+        for i, line in enumerate(text_lines):
+            clean_line = " ".join(line.split()).strip()
+            if clean_line:
+                paragraph.add_run(clean_line)
+            if i < len(text_lines) - 1:
+                paragraph.add_run().add_break()
         return paragraph
 
     def insert_caption(self, text: str):
@@ -256,7 +264,6 @@ class TocEngine:
 
     def _build_toc_field_paragraph(self):
         paragraph = self.document.add_paragraph()
-        run = paragraph.add_run()
 
         fld_begin = OxmlElement("w:fldChar")
         fld_begin.set(qn("w:fldCharType"), "begin")
@@ -271,31 +278,30 @@ class TocEngine:
         fld_separate.set(qn("w:fldCharType"), "separate")
         fld_separate.set(qn("w:dirty"), "true")
 
-        placeholder_run = OxmlElement("w:r")
         placeholder_text = OxmlElement("w:t")
         placeholder_text.text = "Daftar isi akan diperbarui saat dokumen dibuka."
-        placeholder_run.append(placeholder_text)
 
         fld_end = OxmlElement("w:fldChar")
         fld_end.set(qn("w:fldCharType"), "end")
         fld_end.set(qn("w:dirty"), "true")
 
-        run._r.append(fld_begin)
-        run._r.append(instr_text)
-        run._r.append(fld_separate)
-        run._r.append(placeholder_run)
-        run._r.append(fld_end)
+        for child in (fld_begin, instr_text, fld_separate, placeholder_text, fld_end):
+            run = paragraph.add_run()
+            run._r.append(child)
+
         return paragraph
 
-    def add_toc(self, title: str = "DAFTAR ISI"):
+    def add_toc(self, title: str = "DAFTAR ISI", page_break: bool = False):
         """
         Membuat daftar isi Word asli yang stabil dan kompatibel.
         """
-
         # ======================================================
         # JUDUL DAFTAR ISI
         # ======================================================
         title_para = self.document.add_paragraph()
+        
+        if page_break:
+            title_para.paragraph_format.page_break_before = True
 
         # PENTING: Judul "DAFTAR ISI" menggunakan style centere manual
         # agar tidak masuk ke dalam Daftar Isi itu sendiri.
@@ -313,19 +319,23 @@ class TocEngine:
     def insert_toc(self, title: str = "DAFTAR ISI"):
         return self.add_toc(title)
 
-    def insert_toc_placeholder(self):
-        marker = self.document.add_paragraph(self._placeholder_tag)
+    def insert_toc_placeholder(self, page_break: bool = False):
+        marker_text = f"{self._placeholder_tag}_PB" if page_break else self._placeholder_tag
+        marker = self.document.add_paragraph(marker_text)
         marker.alignment = WD_ALIGN_PARAGRAPH.LEFT
         return marker
 
     def finalize_toc(self, title: str = "DAFTAR ISI"):
         for paragraph in self.document.paragraphs:
-            if (paragraph.text or "").strip() == self._placeholder_tag:
+            text = (paragraph.text or "").strip()
+            if text.startswith(self._placeholder_tag):
+                page_break = text.endswith("_PB")
+                
                 marker_element = paragraph._p
                 parent = marker_element.getparent()
                 insert_at = parent.index(marker_element)
 
-                self.add_toc(title=title)
+                self.add_toc(title=title, page_break=page_break)
                 title_p = self.document.paragraphs[-2]._p
                 toc_p = self.document.paragraphs[-1]._p
 

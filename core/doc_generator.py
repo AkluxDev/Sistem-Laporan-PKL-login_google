@@ -11,6 +11,7 @@ from .docx_utils import (
     add_tc_entry,
     coerce_dict_list,
     apply_all_docx_fixes,
+    post_process_docx_bytes,
     sanitize_inline_text,
     sanitize_paragraph_lines,
     set_run_fonts,
@@ -440,9 +441,10 @@ class ProfessionalPKLGenerator:
             if has_cover or has_preliminary:
                 current_section = self.pages.add_section(WD_SECTION_START.NEW_PAGE)
             self.pages.setup_body_section(current_section, start=1)
-            self.build_body()
-            self.build_references()
-            self.build_lampiran()
+            
+            main_chunks_built = self.build_body(chunks_built=0)
+            main_chunks_built = self.build_references(chunks_built=main_chunks_built)
+            self.build_lampiran(chunks_built=main_chunks_built)
 
         # Finalisasi TOC harus dilakukan setelah semua heading/section selesai dibuat.
         self.toc.finalize_toc(title="DAFTAR ISI")
@@ -453,7 +455,7 @@ class ProfessionalPKLGenerator:
         output = io.BytesIO()
         self.document.save(output)
         output.seek(0)
-        return output.getvalue()
+        return post_process_docx_bytes(output.getvalue())
 
     def build_cover(self):
         title_specs = [
@@ -500,25 +502,23 @@ class ProfessionalPKLGenerator:
         approvals = self.data.get("pengesahan") or []
         chunks_built = 0
         for index, approval in enumerate(approvals):
-            if chunks_built:
-                self.pages.add_page_break()
-            self.signatures.build_approval_page(approval, self.data)
+            # Gunakan page_break_before pada heading di dalam lembar pengesahan
+            self.signatures.build_approval_page(approval, self.data, page_break=(chunks_built > 0))
             chunks_built += 1
-
+            
         if self.data.get("kata_pengantar", {}).get("judul"):
-            if chunks_built:
-                self.pages.add_page_break()
-            self.build_kata_pengantar()
+            self.build_kata_pengantar(page_break=(chunks_built > 0))
             chunks_built += 1
 
         if self.data.get("buat_daftar_isi"):
-            if chunks_built:
-                self.pages.add_page_break()
-            self.toc.insert_toc_placeholder()
+            self.toc.insert_toc_placeholder(page_break=(chunks_built > 0))
 
-    def build_kata_pengantar(self):
+    def build_kata_pengantar(self, page_break: bool = False):
+        """Membangun Kata Pengantar."""
         kata_pengantar = self.data.get("kata_pengantar", {})
-        self.paragraphs.add_section_heading(kata_pengantar.get("judul") or "KATA PENGANTAR")
+        judul = kata_pengantar.get("judul")
+        if judul:
+            p_judul = self.toc.insert_heading(judul.upper(), level=1, page_break=page_break)
 
         for block in sanitize_paragraph_lines(kata_pengantar.get("kata_pembuka", "")):
             paragraphs = self.paragraphs.add_body_text(block)
@@ -555,25 +555,16 @@ class ProfessionalPKLGenerator:
             paragraph.paragraph_format.space_after = Pt(0)
             format_run(paragraph.add_run(kata_pengantar["nama_penulis"]), bold=True, italic=False)
 
-    def build_body(self):
+    def build_body(self, chunks_built: int = 0) -> int:
         """Membangun isi laporan dengan Heading ter-unifikasi."""
-        for bab_index, bab in enumerate(self.data.get("isi_laporan", []), start=1):
-            if bab_index > 1:
-                self.pages.add_page_break()
-
+        items = self.data.get("isi_laporan", [])
+        for bab_index, bab in enumerate(items, start=1):
             label_bab, judul_bab = _split_bab_title(bab.get("judul_bab", ""), bab_index)
 
-            # STANDAR PKL: "BAB I" baris pertama, "PENDAHULUAN" baris kedua
-            # Keduanya CENTER, KAPITAL — dua paragraf Heading 1 terpisah
-            # Spacing: space_after=0 di label agar rapat ke judul
-            p_label = self.toc.insert_heading(label_bab.strip().upper(), level=1)
-            p_label.paragraph_format.space_before = Pt(0)
-            p_label.paragraph_format.space_after  = Pt(0)  # rapat ke judul
-
-            if judul_bab.strip():
-                p_judul = self.toc.insert_heading(judul_bab.strip().upper(), level=1)
-                p_judul.paragraph_format.space_before = Pt(0)
-                p_judul.paragraph_format.space_after  = Pt(18)  # jarak ke konten pertama
+            # Combine BAB I and TITLE into one paragraph for a single TOC entry.
+            # Use soft return (\n) for visual separation in document.
+            full_title = f"{label_bab}\n{judul_bab}" if judul_bab else label_bab
+            self.toc.insert_heading(full_title.upper(), level=1, page_break=(chunks_built > 0))
 
             # Sub bab (Heading 2)
             for sub_index, sub in enumerate(bab.get("subs", []), start=1):
@@ -585,6 +576,10 @@ class ProfessionalPKLGenerator:
 
                 for content in sub.get("contents", []):
                     self._render_content(content, level=0)
+            
+            chunks_built += 1
+        
+        return chunks_built
 
     def _render_content(self, content: dict, level: int):
         content_type = content.get("type", "paragraf")
@@ -670,13 +665,15 @@ class ProfessionalPKLGenerator:
                     self._render_list(nested, level=level + 1)
 
 
-    def build_references(self):
+    def build_references(self, chunks_built: int = 0) -> int:
         """Membangun Daftar Rujukan dengan hanging indent profesional."""
         references = self.data.get("rujukan", [])
         if not references:
-            return
+            return chunks_built
         
-        self.pages.add_page_break()
+        if chunks_built > 0:
+            self.pages.add_page_break()
+            
         self.toc.insert_heading("DAFTAR RUJUKAN", level=1)
 
         for item in references:
@@ -697,14 +694,18 @@ class ProfessionalPKLGenerator:
                 
                 run = paragraph.add_run(block)
                 set_run_fonts(run, font_name=FONT_NAME)
+        
+        return chunks_built + 1
 
-    def build_lampiran(self):
+    def build_lampiran(self, chunks_built: int = 0) -> int:
         """Membangun Lampiran."""
         lampiran = self.data.get("lampiran", [])
         if not lampiran:
-            return
+            return chunks_built
             
-        self.pages.add_page_break()
+        if chunks_built > 0:
+            self.pages.add_page_break()
+            
         self.toc.insert_heading("LAMPIRAN", level=1)
 
         for item in lampiran:
@@ -714,6 +715,8 @@ class ProfessionalPKLGenerator:
                 self.paragraphs.add_body_text(item["teks"])
             if item.get("gambar"):
                 self.images.insert_content_image(item["gambar"], caption=item.get("judul", ""), max_width_cm=TEXT_WIDTH_CM - 1.0)
+        
+        return chunks_built + 1
 
 
 def generate_laporan_pkl(data: dict) -> bytes:

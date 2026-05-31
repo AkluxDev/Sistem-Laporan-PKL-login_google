@@ -292,10 +292,13 @@ export async function handleGambarUpload(file, node, renderImageFn, renderSideba
 export function restoreGambarPreview(node) {
   if (!node || node.type !== 'gambar') return;
 
+  // Node baru yang belum punya gambar — jangan tampilkan error state
+  if (!node.imgId && !node.imgData) return;
+
   const base64 = node.imgData || ImageStore.get(node.imgId);
 
   if (!base64) {
-    // Gambar tidak ditemukan — tampilkan placeholder + tombol reupload
+    // imgId ada tapi data tidak ditemukan — baru boleh tampilkan error
     _showImageErrorState(node.id);
     return;
   }
@@ -397,39 +400,54 @@ export function restoreAllListItemImages(items) {
 // ─── DOM helpers ──────────────────────────────────────────────────────────────
 
 function _injectImagePreview(nodeId, base64) {
-  // Cari img element di editor
-  let img = document.querySelector(`.preview-img[data-id="${nodeId}"]`);
+  const zone = document.querySelector(`.image-preview-zone[data-node-id="${nodeId}"]`);
+  if (!zone) return;
 
-  if (!img) {
-    // Coba cari zone dan inject img baru
-    const zone = document.querySelector(`.image-preview-zone`);
-    if (zone) {
-      // Hapus placeholder
-      zone.querySelector('.upload-placeholder')?.remove();
-      img = document.createElement('img');
-      img.className  = 'img-fluid rounded preview-img';
-      img.dataset.id = nodeId;
-      zone.insertBefore(img, zone.firstChild);
-    }
-  }
+  // Bersihkan SELURUH konten zone (placeholder, error state, img lama) — Fix Bug D
+  zone.innerHTML = '';
 
-  if (img) {
-    img.src = base64;
-    img.style.display = 'block';
-    img.closest('.upload-placeholder')?.remove();
-  }
+  const img = document.createElement('img');
+  img.className = 'img-fluid rounded preview-img';
+  img.dataset.id = nodeId;
+  img.style.maxWidth = '100%';
+  img.style.maxHeight = '300px';
+  img.style.objectFit = 'contain';
+  img.src = base64;
+  zone.appendChild(img);
 }
 
 function _injectListItemImagePreview(itemId, base64) {
-  const img = document.querySelector(`.list-item-img-preview[data-item-id="${itemId}"]`);
+  // Container selalu ada di DOM (mungkin tersembunyi saat kosong)
+  const container = document.querySelector(`.list-item-block[data-item-id="${itemId}"] .list-item-img-container`);
+
+  let img = document.querySelector(`.list-item-img-preview[data-item-id="${itemId}"]`);
+
+  if (!img && container) {
+    // Buat elemen img baru di dalam container
+    img = document.createElement('img');
+    img.className = 'list-item-img-preview';
+    img.dataset.itemId = itemId;
+    img.style.maxHeight = '120px';
+    img.style.borderRadius = '8px';
+    img.style.border = '1px solid #e2e8f0';
+    img.style.display = 'block';
+    container.innerHTML = ''; // bersihkan konten lama jika ada
+    container.appendChild(img);
+  }
+
   if (img) {
     img.src = base64;
     img.style.display = 'block';
+  }
+
+  // Tampilkan container (dari display:none menjadi visible)
+  if (container) {
+    container.style.display = 'block';
   }
 }
 
 function _showImageErrorState(nodeId) {
-  const zone = document.querySelector('.image-preview-zone');
+  const zone = document.querySelector(`.image-preview-zone[data-node-id="${nodeId}"]`) || document.querySelector('.image-preview-zone');
   if (!zone) return;
 
   zone.innerHTML = `

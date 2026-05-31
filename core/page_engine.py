@@ -492,10 +492,9 @@ class PageEngine:
 
     def setup_body_section(self, section, start=1):
         """Setup section untuk konten utama BAB I dst (1, 2, 3...)."""
-        section.different_first_page_header_footer = True
-        self._attach_footer(section, page_format="decimal", start=start, center=True, is_first_page=True)
-        self._attach_header(section, page_format="decimal", center=False)
-        self._clear_footer(section.footer)
+        section.different_first_page_header_footer = False
+        self._attach_footer(section, page_format="decimal", start=start, center=True, is_first_page=False)
+        self._clear_header(section.header)
 
     def _attach_footer(self, section, page_format: str, start: int, center: bool = True, is_first_page: bool = False):
         """Sisipkan nomor halaman menggunakan field PAGE yang dinamis."""
@@ -582,6 +581,11 @@ class PageEngine:
     def _clear_footer(self, footer):
         footer.is_linked_to_previous = False
         for paragraph in footer.paragraphs:
+            clear_paragraph(paragraph)
+
+    def _clear_header(self, header):
+        header.is_linked_to_previous = False
+        for paragraph in header.paragraphs:
             clear_paragraph(paragraph)
 
     def _set_page_number_type(self, section, start: int, fmt: str):

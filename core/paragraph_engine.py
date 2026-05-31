@@ -411,20 +411,26 @@ class ParagraphEngine:
         paragraph.add_run(heading_text.strip())
         return [paragraph]
 
-    def add_section_heading(self, text: str):
+    def add_section_heading(self, text: str, page_break: bool = False):
         paragraph = self.document.add_paragraph()
         apply_heading_style(paragraph, level=1)
         enable_flow_control(paragraph, keep_next=True, keep_lines=True)
         
+        if page_break:
+            paragraph.paragraph_format.page_break_before = True
+
         # PENTING: Jangan gunakan format_run agar Heading Style asli Word yang mengontrol.
         paragraph.add_run(text.upper().strip())
         return paragraph
 
-    def add_subheading(self, text: str, level: int = 2):
+    def add_subheading(self, text: str, level: int = 2, page_break: bool = False):
         paragraph = self.document.add_paragraph()
         apply_subheading_style(paragraph, level=level)
         enable_flow_control(paragraph, keep_next=True, keep_lines=True)
         
+        if page_break:
+            paragraph.paragraph_format.page_break_before = True
+
         # PENTING: Jangan gunakan format_run agar Heading Style asli Word yang mengontrol.
         paragraph.add_run(text.strip())
         return paragraph

@@ -288,7 +288,7 @@ def post_process_docx(input_path, output_path=None):
                     # Inject updateFields ke settings.xml
                     data = _inject_update_fields(data)
                 
-                elif item.filename == 'word/document.xml':
+                elif _is_word_xml_part_with_fields(item.filename):
                     # Pastikan semua fldChar punya dirty=true
                     data = _inject_dirty_fields(data)
                 
@@ -300,6 +300,40 @@ def post_process_docx(input_path, output_path=None):
     os.rename(tmp_path, output_path)
     
     return output_path
+
+
+def post_process_docx_bytes(docx_bytes):
+    """
+    Post-process DOCX dalam bentuk bytes sebelum dikirim ke browser.
+
+    Ini menjaga hasil download tetap memiliki:
+    - <w:updateFields w:val="true"/> di word/settings.xml
+    - w:dirty="true" pada field di document/header/footer XML
+    """
+    source = io.BytesIO(docx_bytes)
+    output = io.BytesIO()
+
+    with zipfile.ZipFile(source, 'r') as zin:
+        with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+
+                if item.filename == 'word/settings.xml':
+                    data = _inject_update_fields(data)
+                elif _is_word_xml_part_with_fields(item.filename):
+                    data = _inject_dirty_fields(data)
+
+                zout.writestr(item, data)
+
+    return output.getvalue()
+
+
+def _is_word_xml_part_with_fields(filename):
+    return (
+        filename == 'word/document.xml'
+        or filename.startswith('word/header')
+        or filename.startswith('word/footer')
+    ) and filename.endswith('.xml')
 
 
 def _inject_update_fields(settings_xml_bytes):
@@ -320,11 +354,11 @@ def _inject_update_fields(settings_xml_bytes):
         existing = tree.find(update_fields_tag)
         
         if existing is not None:
-            existing.set(f'{{{w_ns}}}val', '1')
+            existing.set(f'{{{w_ns}}}val', 'true')
         else:
             # Buat elemen baru
             update_fields = etree.SubElement(tree, update_fields_tag)
-            update_fields.set(f'{{{w_ns}}}val', '1')
+            update_fields.set(f'{{{w_ns}}}val', 'true')
         
         # Serialize kembali
         return etree.tostring(tree, xml_declaration=True, encoding='UTF-8', standalone=True)
@@ -347,10 +381,16 @@ def _inject_dirty_fields(document_xml_bytes):
         
         w_ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
         fldChar_tag = f'{{{w_ns}}}fldChar'
+        instrText_tag = f'{{{w_ns}}}instrText'
         dirty_attr = f'{{{w_ns}}}dirty'
+        fld_lock_attr = f'{{{w_ns}}}fldLock'
         
         # Scan semua fldChar
         for elem in tree.iter(fldChar_tag):
+            elem.set(dirty_attr, 'true')
+            elem.attrib.pop(fld_lock_attr, None)
+
+        for elem in tree.iter(instrText_tag):
             elem.set(dirty_attr, 'true')
         
         # Serialize kembali

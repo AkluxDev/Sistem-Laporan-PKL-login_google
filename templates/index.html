@@ -383,7 +383,6 @@
                         </div>
 
                         <div class="builder-container">
-
                             <div class="builder-layout">
                                 <!-- Sidebar Tree -->
                                 <aside class="builder-sidebar">
@@ -417,31 +416,31 @@
                                             <p class="isi-editor-empty-text">Pilih BAB atau Subbab untuk menampilkan panel edit khusus.</p>
                                         </div>
                                     </div>
-
-                                    <!-- Universal Floating Action Button -->
-                                    <div class="builder-fab-container">
-                                        <button type="button" class="builder-fab" id="isiAddFab">
-                                            <i class="bi bi-plus"></i>
-                                        </button>
-                                        <div class="builder-fab-menu" id="isiFabMenu" style="display:none;">
-                                            <header>TAMBAH KONTEN</header>
-                                            <button type="button" onclick="window.quickAdd('bab')"><i class="bi bi-book me-2 text-primary"></i> Tambah BAB</button>
-                                            <button type="button" onclick="window.quickAdd('subbab')"><i class="bi bi-journal-text me-2 text-success"></i> Tambah Subbab</button>
-                                            <hr>
-                                            <button type="button" onclick="window.quickAdd('paragraf')"><i class="bi bi-text-paragraph me-2"></i> Paragraf</button>
-                                            <button type="button" onclick="window.quickAdd('gambar')"><i class="bi bi-image me-2 text-warning"></i> Gambar</button>
-                                            <button type="button" onclick="window.quickAdd('list')"><i class="bi bi-list-check me-2 text-info"></i> List Poin</button>
-                                            <button type="button" onclick="window.quickAdd('table')"><i class="bi bi-grid-3x2 me-2 text-secondary"></i> Tabel</button>
-                                            <hr>
-                                            <header>AI &amp; TEMPLATE</header>
-                                            <button type="button" onclick="window.openTemplateModal()"><i class="bi bi-layout-text-sidebar-reverse me-2 text-primary"></i> Template Cepat</button>
-                                            <button type="button" onclick="window.openAiModal()"><i class="bi bi-stars me-2 text-warning"></i> Tanya AI</button>
-                                        </div>
-                                    </div>
                                 </main>
+
+                                <!-- Universal Floating Action Button (Moved outside editor to avoid clipping) -->
+                                <div class="builder-fab-container">
+                                    <button type="button" class="builder-fab" id="isiAddFab">
+                                        <i class="bi bi-plus"></i>
+                                    </button>
+                                    <div class="builder-fab-menu" id="isiFabMenu" style="display:none;">
+                                        <header>STRUKTUR UTAMA</header>
+                                        <button type="button" onclick="window.quickAdd('bab')" class="text-primary fw-bold"><i class="bi bi-plus-circle-fill me-2"></i> TAMBAH BAB</button>
+                                        <button type="button" onclick="window.quickAdd('subbab')" class="text-success fw-bold"><i class="bi bi-plus-circle-fill me-2"></i> TAMBAH SUB-BAB</button>
+                                        <hr>
+                                        <header>ELEMEN / ISI KONTEN</header>
+                                        <button type="button" onclick="window.quickAdd('paragraf')"><i class="bi bi-text-paragraph me-2"></i> Paragraf</button>
+                                        <button type="button" onclick="window.quickAdd('gambar')"><i class="bi bi-image me-2 text-warning"></i> Gambar</button>
+                                        <button type="button" onclick="window.quickAdd('list')"><i class="bi bi-list-check me-2 text-info"></i> List Poin</button>
+                                        <button type="button" onclick="window.quickAdd('table')"><i class="bi bi-grid-3x2 me-2 text-secondary"></i> Tabel</button>
+                                        <hr>
+                                        <header>AI &amp; TEMPLATE</header>
+                                        <button type="button" onclick="window.openTemplateModal()"><i class="bi bi-layout-text-sidebar-reverse me-2 text-primary"></i> Template Cepat</button>
+                                        <button type="button" onclick="window.openAiModal()"><i class="bi bi-stars me-2 text-warning"></i> Tanya AI</button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
-
 
                         <div class="wizard-nav">
                             <button class="btn btn-outline-custom" onclick="prevStep()">

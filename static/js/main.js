@@ -1,4 +1,4 @@
-﻿// Cache-buster: 270526-fixed
+// Cache-buster: 270526-fixed
 /* ============================================================
    main.js  â€”  v3.1 (Fixed)
    Entry point aplikasi Sistem Laporan PKL
@@ -127,7 +127,17 @@ async function saveDraft() {
         };
 
         // 4. Isi Laporan
-        draft.isiLaporan = await collectIsiLaporanAsync(false);
+        // 4. Isi Laporan
+        let docTree = window.__getDocState?.().tree || [];
+        // Optimasi: Jangan simpan base64 di draf utama (sudah ada di keys terpisah)
+        const stripImgData = (nodes) => (nodes || []).map(n => {
+            const copy = { ...n };
+            if (copy.imgData) delete copy.imgData;
+            if (copy.children) copy.children = stripImgData(copy.children);
+            if (copy.items)    copy.items    = stripImgData(copy.items);
+            return copy;
+        });
+        draft.isiLaporan = stripImgData(docTree);
 
         // 5. Rujukan
         draft.rujukan = [...document.querySelectorAll('.rujukan-item .input-rujukan')].map(el => el.value ?? '');

@@ -40,6 +40,7 @@ body {
   min-height: 500px !important;
   align-items: stretch !important;
   animation: builder-fade-in 0.4s ease;
+  position: relative !important; /* Tambahkan ini agar FAB absolute tertahan di sini */
 }
 
 @keyframes builder-fade-in {
@@ -92,7 +93,7 @@ body {
   position: relative !important; /* Mengurung elemen absolute */
   
   height: 100% !important;
-  overflow: hidden !important; /* Bingkai luar editor dikunci */
+  overflow: hidden !important; /* Kembalikan ke hidden agar layout tidak berantakan */
 }
 
 /* Area Teks & Konten yang Bergeser */
@@ -156,10 +157,10 @@ body {
    6. TOMBOL TAMBAH (+) POJOK KANAN BAWAH
    ============================================================ */
 .builder-fab-container {
-  position: absolute !important; /* Dikunci di dalam area `.builder-editor` */
+  position: absolute !important; /* Pindah ke absolute terhadap .builder-layout */
   right: 24px !important;
-  bottom: 80px !important; /* Berada tepat di atas toolbar statis */
-  z-index: 100 !important;
+  bottom: 24px !important;
+  z-index: 1060 !important;
 }
 
 .builder-fab {
@@ -173,8 +174,14 @@ body {
 .builder-fab-menu {
   position: absolute; right: 0; bottom: 70px; background: white;
   border: 1px solid var(--builder-border); border-radius: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.15);
-  width: 220px; padding: 0.75rem; display: flex; flex-direction: column; gap: 4px; z-index: 1000;
+  width: 220px; padding: 0.75rem; display: flex; flex-direction: column; gap: 4px; z-index: 1070;
   animation: slideUp 0.3s ease;
+  max-height: 70vh; /* Batasi tinggi menu di layar kecil */
+  overflow-y: auto; /* Aktifkan scroll jika item terlalu banyak */
+}
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .builder-fab-menu header { font-size: 0.65rem; font-weight: 1000; color: #94a3b8; padding: 0.5rem 0.75rem; letter-spacing: 0.1em; }
 .builder-fab-menu button {
@@ -295,7 +302,14 @@ body {
 .list-item-main { display: flex; gap: 12px; align-items: flex-start; padding: 10px 14px; background: #fff; border-radius: 10px; border: 1px solid #e2e8f0; transition: all 0.2s ease; position: relative; }
 .list-item-main:hover { border-color: #059669; box-shadow: 0 4px 12px rgba(5, 150, 105, 0.08); }
 .list-item-handle { cursor: grab; color: #cbd5e1; padding: 8px 4px; margin: -8px -4px 0 -4px; font-size: 1.2rem; }
-.list-item-label { font-weight: 800; color: #047857; padding-top: 1px; min-width: 2.25rem; text-align: right; }
+.list-item-label { 
+  font-weight: 800; 
+  color: #047857; 
+  padding-top: 1px; 
+  min-width: 2.75rem; 
+  text-align: right; 
+  font-size: 1.1rem; 
+}
 .list-item-content { flex: 1; min-width: 0; }
 .list-item-text-input,
 .list-item-title-input {

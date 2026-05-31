@@ -61,6 +61,29 @@ function uid(prefix = 'id') {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
 }
 
+// ── File picker guard (prevents dialog reopen loops on re-render) ─────────────
+let __isiFilePickerBusy = false;
+
+/**
+ * Trigger file picker untuk node GAMBAR secara aman.
+ * Alasan: render ulang setelah upload kadang membuat browser memicu click lagi
+ * jika onclick masih "aktif" pada zona preview.
+ */
+window.triggerNodeImagePicker = (nodeId) => {
+  if (__isiFilePickerBusy) return;
+  const input = document.querySelector(`.edit-image[data-id='${nodeId}']`);
+  if (!input) return;
+
+  __isiFilePickerBusy = true;
+  // Lepas lock sebentar setelah click dipicu.
+  setTimeout(() => { __isiFilePickerBusy = false; }, 650);
+
+  // Reset value supaya pilih file yang sama tetap memicu 'change'
+  input.value = '';
+  input.click();
+};
+
+
 function iconForType(t) {
   switch (t) {
     case TYPE.BAB:         return '<i class="bi bi-book-half"></i>';
@@ -265,13 +288,12 @@ function renderSidebar() {
             // Recursive List Item in Sidebar
             if (item.type === TYPE.LIST && !item.collapsed) {
               const listContainer = itemEl.querySelector('.isi-tree-children');
-              const renderNested = (listItems, level, blockId) => {
+              const renderNested = (listItems, level, currentParentId) => {
                 (listItems || []).forEach((li, idx) => {
-                  const liEl = _createTreeNodeEl(li, level + 3, blockId);
+                  const liEl = _createTreeNodeEl(li, level + 3, currentParentId);
                   listContainer.appendChild(liEl);
                   if (!li.collapsed && li.children?.length) {
-                    const childContainer = liEl.querySelector('.isi-tree-children');
-                    renderNested(li.children, level + 1, blockId);
+                    renderNested(li.children, level + 1, li.id);
                   }
                 });
               };
@@ -318,11 +340,17 @@ function _createTreeNodeEl(node, level, parentId = null) {
   let prefix = '';
   if (type === 'list-item') {
     const parentNode = findNode(parentId);
-    const siblings = parentNode?.children || parentNode?.items || [];
+
+    // parentNode bisa berupa LIST block (punya .items) atau LIST ITEM (punya .children)
+    // Cari siblings di kedua kemungkinan
+    const siblings = parentNode?.items || parentNode?.children || [];
     const idx = siblings.findIndex(s => s.id === node.id);
-    const block = type === TYPE.LIST ? node : (findParentBlock(node.id) || node);
-    const style = node.style || block.style || getDefaultStyleForLevel(Math.max(0, level - 3));
-    prefix = buildLabel(style, idx + 1) + ' ';
+    
+    // Gaya: jika parent adalah list block → ambil block.style
+    //       jika parent adalah list item → ambil item.style (item mengontrol gaya anak-anaknya)
+    const style = parentNode?.style || getDefaultStyleForLevel(Math.max(0, level - 3));
+    
+    prefix = buildLabel(style, Math.max(0, idx) + 1) + ' ';
     if (!node.title && node.text) {
        title = node.text.substring(0, 25) + (node.text.length > 25 ? '...' : '');
     }
@@ -606,10 +634,15 @@ function _getEditorHtml(node, compact = false) {
           <div class="editor-label">File Gambar</div>
           <div class="image-editor-upload">
              <input type="file" data-id="${node.id}" class="d-none edit-image" accept="image/*">
-             <div class="image-preview-zone" onclick="document.querySelector('.edit-image[data-id=\\'${node.id}\\']').click()">
+             <div class="image-preview-zone" data-node-id="${node.id}">
                 ${hasImage
                   ? `<img src="${previewSrc}" class="img-fluid rounded preview-img" data-id="${node.id}" style="max-width:100%; max-height:300px; object-fit:contain;">`
-                  : `<div class="upload-placeholder"><i class="bi bi-cloud-arrow-up"></i><p>Klik untuk upload gambar</p></div>`}
+                  : `<div class="upload-placeholder"><i class="bi bi-cloud-arrow-up"></i><p>Belum ada gambar</p></div>`}
+             </div>
+             <div class="mt-2">
+               <button type="button" class="btn btn-sm btn-outline-warning" onclick="window.triggerNodeImagePicker('${node.id}')">
+                 <i class="bi bi-upload me-1"></i>${hasImage ? 'Ganti Gambar' : 'Upload Gambar'}
+               </button>
              </div>
           </div>
           <div class="mt-3">
@@ -689,8 +722,47 @@ function _getEditorHtml(node, compact = false) {
  * Recursive Renderer for List Items
  */
 function _renderListItem(block, item, idx, level, parentId = null) {
-  const label = buildLabel(item.style || getListStyleForLevel(block, level), idx + 1);
+  // Nomor label: ambil gaya dari parent item/block karena parentNode.style mengatur level ini
+  const parentNode = (parentId ? findNode(parentId) : null) || block;
+  const currentLevelStyle = parentNode.style || getDefaultStyleForLevel(level);
+  const label = buildLabel(currentLevelStyle, idx + 1);
   const isComplex = item.mode === 'complex';
+  const hasChildren = (item.children || []).length > 0;
+
+  // Render dropdown opsi gaya penomoran (sama persis dengan header list utama)
+  const STYLE_OPTIONS = [
+    ['optgroup', 'Angka'],
+    ['1.', '1. 2. 3.'],
+    ['1)', '1) 2) 3)'],
+    ['(1)', '(1) (2)'],
+    ['01.', '01. 02.'],
+    ['optgroup', 'Huruf'],
+    ['a.', 'a. b. c.'],
+    ['a)', 'a) b) c)'],
+    ['A.', 'A. B. C.'],
+    ['optgroup', 'Romawi'],
+    ['i.', 'i. ii.'],
+    ['I.', 'I. II.'],
+    ['optgroup', 'Bullet'],
+    ['bullet', '• Bulat'],
+    ['circle', '○ Cincin'],
+    ['square', '▪ Kotak'],
+    ['arrow', '→ Panah'],
+  ];
+
+  let styleOptionsHtml = '';
+  let currentGroup = null;
+  for (const entry of STYLE_OPTIONS) {
+    if (entry[0] === 'optgroup') {
+      if (currentGroup) styleOptionsHtml += '</optgroup>';
+      styleOptionsHtml += `<optgroup label="${entry[1]}">`;
+      currentGroup = entry[1];
+    } else {
+      const [val, label_] = entry;
+      styleOptionsHtml += `<option value="${val}" ${item.style === val ? 'selected' : ''}>${label_}</option>`;
+    }
+  }
+  if (currentGroup) styleOptionsHtml += '</optgroup>';
   
   return `
     <div class="list-item-block level-${level}" data-item-id="${item.id}" data-parent-id="${parentId || block.id}">
@@ -698,7 +770,7 @@ function _renderListItem(block, item, idx, level, parentId = null) {
           <div class="list-item-handle" data-depth="${level}" title="Geser untuk urutkan"><i class="bi bi-grip-vertical"></i></div>
           <div class="list-item-label">${label}</div>
           <div class="list-item-content">
-             <!-- Mode Switch -->
+             <!-- Mode Switch & Actions -->
              <div class="mb-2 d-flex gap-2 align-items-center">
                 <div class="btn-group btn-group-sm bg-light rounded-pill p-1 shadow-sm">
                    <button class="btn py-0 px-2 rounded-pill font-900 ${!isComplex ? 'btn-success' : 'btn-light'}" style="font-size: 0.65rem;" onclick="window.setListItemMode('${block.id}', '${item.id}', 'simple')">POIN BIASA</button>
@@ -731,26 +803,46 @@ function _renderListItem(block, item, idx, level, parentId = null) {
              
              <input type="file" id="file-${item.id}" class="d-none" accept="image/*" onchange="window.handleListItemImg('${block.id}', '${item.id}', event)">
              
-             ${item.imgId ? `
-               <div class="list-item-img-container mt-2">
-                  <img src="" class="list-item-img-preview" data-item-id="${item.id}" style="max-height: 120px; border-radius: 8px; border: 1px solid #e2e8f0;">
-               </div>
-             ` : ''}
+             <!-- Container gambar SELALU ada di DOM agar inject langsung bisa bekerja -->
+             <div class="list-item-img-container mt-2" style="${item.imgId ? '' : 'display:none'}">
+                ${item.imgId ? `<img src="" class="list-item-img-preview" data-item-id="${item.id}" style="max-height: 120px; border-radius: 8px; border: 1px solid #e2e8f0;">` : ''}
+             </div>
           </div>
        </div>
        
-       <!-- Children container -->
+       <!-- Sub-poin container + mini header dengan gaya penomoran -->
        <div class="list-item-children sortable-list-items" data-parent-id="${item.id}" data-depth="${level + 1}">
+          ${(item.children || []).length > 0 ? `
+            <!-- Mini header gaya penomoran sub-poin (sama seperti header blok utama) -->
+            <div class="sublist-style-header d-flex align-items-center gap-2 px-2 py-1 mb-1" style="background: #f0fdf4; border-radius: 8px; border: 1px solid #bbf7d0;">
+               <i class="bi bi-list-ol text-success" style="font-size: 0.75rem;"></i>
+               <span class="fw-bold text-success" style="font-size: 0.65rem; letter-spacing: 0.05em;">GAYA PENOMORAN SUB-POIN</span>
+               <select class="form-select form-select-sm edit-sub-list-style ms-auto" data-item-id="${item.id}" style="font-weight: 700; width: 140px; font-size: 0.75rem;">
+                  ${styleOptionsHtml}
+               </select>
+            </div>
+          ` : ''}
           ${(item.children || []).map((child, cIdx) => _renderListItem(block, child, cIdx, level + 1, item.id)).join('')}
        </div>
     </div>
   `;
 }
 
+
+
 window.setListItemMode = (listId, itemId, mode) => {
   const item = findNode(itemId);
   if (!item) return;
   item.mode = mode;
+  renderEditor();
+  renderSidebar();
+  _debouncedSave();
+};
+
+window.setListItemStyle = (listId, itemId, style) => {
+  const item = findNode(itemId);
+  if (!item) return;
+  item.style = style || null;
   renderEditor();
   renderSidebar();
   _debouncedSave();
@@ -860,6 +952,14 @@ function _bindEditorEvents(node) {
             renderSidebar();
           });
         }
+
+        // Sub-list Style Sync
+        const styleSel = body.querySelector(`.edit-sub-list-style[data-item-id="${item.id}"]`);
+        if (styleSel) {
+          styleSel.addEventListener('change', () => {
+             window.setListItemStyle(node.id, item.id, styleSel.value);
+          });
+        }
         
         // Text Sync
         const textInp = body.querySelector(`.list-item-text-input[data-item-id="${item.id}"]`);
@@ -912,7 +1012,7 @@ async function _renderEditorImage(node) {
 }
 
 // ── List Item Management ─────────────────────────────────────
-window.addListItem = (listId) => {
+window.__addListItem_legacy1 = (listId) => {
   const node = findNode(listId);
   if (!node) return;
   node.items = node.items || [];
@@ -942,7 +1042,7 @@ window.addListItemAfter = (listId, afterId) => {
   _debouncedSave();
 };
 
-window.addListItem = (listId) => {
+window.__addListItem_legacy2 = (listId) => {
   const node = findNode(listId);
   if (!node) return;
   node.items = node.items || [];
@@ -1005,13 +1105,28 @@ window.triggerListItemImg = (itemId) => {
 
 
 window.handleListItemImg = async (listId, itemId, event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+
   await handleListItemImageUpload(
     listId,
     itemId,
-    event.target.files[0],
+    file,
     findNode,
-    renderEditor,
+    null, // tidak perlu renderEditor penuh — inject langsung ke DOM
   );
+
+  // Update tombol di DOM dari "Tambah Foto" ke "Ganti Foto" tanpa full re-render
+  const itemBlock = document.querySelector(`.list-item-block[data-item-id="${itemId}"]`);
+  if (itemBlock) {
+    const addBtn = itemBlock.querySelector('button[onclick*="triggerListItemImg"]');
+    if (addBtn) {
+      addBtn.innerHTML = '<i class="bi bi-image"></i> Ganti Foto';
+      addBtn.classList.remove('text-secondary');
+      addBtn.classList.add('text-success');
+    }
+  }
+
   _debouncedSave();
 };
 
@@ -1019,6 +1134,7 @@ window.removeListItemImg = (listId, itemId) => {
   const item = findNode(itemId);
   if (!item) return;
   delete item.imgId;
+  delete item.imgData;  // bersihkan base64 juga
   renderEditor();
   _debouncedSave();
 };
@@ -1547,7 +1663,8 @@ export async function collectIsiLaporanAsync(includeBase64 = true) {
 
     const payload = {
       type: 'gambar',
-      imgId: li.imgId || null,
+      imgId: li.imgId || (li.gambar_items && li.gambar_items[0] && li.gambar_items[0].imgId) || null,
+                  imgData: (li.gambar_items && li.gambar_items[0] && li.gambar_items[0].data) || null,
       caption: li.caption || '',
     };
 
@@ -1578,9 +1695,11 @@ export async function collectIsiLaporanAsync(includeBase64 = true) {
   const collectListItems = async (listItems, block, depth = 0) => {
     const output = [];
     for (const li of (listItems || [])) {
-      const children = await collectListItems(li.children || [], block, depth + 1);
+      // Rekursi: teruskan li saat ini sebagai 'block' pembawa style untuk level berikutnya
+      const children = await collectListItems(li.children || [], li, depth + 1);
       output.push({
         id: li.id,
+        imgId: li.imgId || null,
         type: li.mode === 'complex' ? 'title' : 'simple',
         mode: li.mode === 'complex' ? 'title' : 'simple',
         judul: li.title || '',
@@ -1591,7 +1710,7 @@ export async function collectIsiLaporanAsync(includeBase64 = true) {
         anak: children.length
           ? [{
               type: 'list',
-              style: getListStyleForLevel(block, depth + 1),
+              style: normalizeListStyle(li.style || getDefaultStyleForLevel(depth + 1)),
               mode: 'simple',
               items: children,
             }]
@@ -1679,15 +1798,27 @@ window.__restoreIsiBuilderFromDraft = async (data) => {
             if (c.type === 'gambar') return { id: nid, type: TYPE.GAMBAR, imgId: c.imgId, caption: c.caption };
             if (c.type === 'list') {
               const migrateItems = (itms) => {
-                return (itms || []).map(li => ({
-                  id: li.id || uid('li'),
-                  mode: li.type === 'complex' || li.mode === 'complex' ? 'complex' : 'simple',
-                  title: li.title || '',
-                  text: li.teks || li.text || '',
-                  teks: li.teks || li.text || '',
-                  imgId: li.imgId || null,
-                  children: migrateItems(li.children || li.anak || [])
-                }));
+                if (!itms || !Array.isArray(itms)) return [];
+                const result = [];
+                for (const item of itms) {
+                  // Handle unwrap if item is a list block in 'anak' field (Fix sublist disappearance)
+                  if (item.type === 'list' && item.items) {
+                    result.push(...migrateItems(item.items));
+                    continue;
+                  }
+                  
+                  result.push({
+                    id: item.id || uid('li'),
+                    mode: item.type === 'complex' || item.mode === 'complex' ? 'complex' : 'simple',
+                    title: item.title || item.judul || '',
+                    text: item.teks || item.text || '',
+                    teks: item.teks || item.text || '',
+                    imgId: item.imgId || (item.gambar_items?.[0]?.imgId) || null,
+                    imgData: item.imgData || (item.gambar_items?.[0]?.data) || null,
+                    children: migrateItems(item.children || item.anak || [])
+                  });
+                }
+                return result;
               };
               return { id: nid, type: TYPE.LIST, items: migrateItems(c.items), style: c.style || '1.' };
             }

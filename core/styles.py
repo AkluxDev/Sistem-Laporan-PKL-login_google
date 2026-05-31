@@ -359,7 +359,7 @@ def apply_centered_style(paragraph):
 
 def apply_list_style(paragraph, level: int = 0):
     """
-    Item list: justify, indent berjenjang.
+    Item list: LEFT, indent berjenjang.
     level=0 → indent 1.27 cm (sejajar teks paragraf)
     level=1 → indent 2.17 cm
     level=2 → indent 3.07 cm
@@ -373,7 +373,7 @@ def apply_list_style(paragraph, level: int = 0):
     fmt.first_line_indent   = Cm(-0.75)
     fmt.left_indent         = Cm(1.27 + (level * 0.9))
     fmt.right_indent        = Cm(0)
-    paragraph.alignment     = WD_ALIGN_PARAGRAPH.JUSTIFY
+    paragraph.alignment     = WD_ALIGN_PARAGRAPH.LEFT
     return paragraph
 
 

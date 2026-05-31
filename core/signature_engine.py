@@ -12,9 +12,9 @@ class SignatureEngine:
         self.images = ImageEngine(document)
         self.paragraphs = ParagraphEngine(document)
 
-    def build_approval_page(self, page_data: dict, defaults: dict):
+    def build_approval_page(self, page_data: dict, defaults: dict, page_break: bool = False):
         title = sanitize_inline_text(page_data.get("judul") or "LEMBAR PENGESAHAN")
-        self.paragraphs.add_section_heading(title)
+        self.paragraphs.add_section_heading(title, page_break=page_break)
 
         jenis = sanitize_inline_text(page_data.get("jenis_laporan") or "LAPORAN PRAKTIK KERJA INDUSTRI")
         p_jenis = self.document.add_paragraph()
@@ -81,9 +81,30 @@ class SignatureEngine:
         table.rows[4].height = 0
         table.rows[5].height = 0
 
-        top_left = normalized[0] if len(normalized) > 0 else None
-        top_right = normalized[1] if len(normalized) > 1 else None
-        bottom_center = normalized[2] if len(normalized) > 2 else None
+        # Cari penandatangan berdasarkan jabatan
+        top_left = None
+        top_right = None
+        bottom_center = None
+        
+        remaining = []
+        for s in normalized:
+            jabatan = s["jabatan"].lower()
+            if "kepala program" in jabatan:
+                top_left = s
+            elif "pembimbing" in jabatan:
+                top_right = s
+            elif "kepala sekolah" in jabatan:
+                bottom_center = s
+            else:
+                remaining.append(s)
+
+        # Jika ada yang kosong, isi dengan yang tersisa sesuai urutan asli
+        if not top_left and remaining:
+            top_left = remaining.pop(0)
+        if not top_right and remaining:
+            top_right = remaining.pop(0)
+        if not bottom_center and remaining:
+            bottom_center = remaining.pop(0)
 
         self._render_signature_block(table.cell(0, 0), top_left, defaults=defaults)
         self._render_signature_block(table.cell(0, 1), top_right, defaults=defaults)
