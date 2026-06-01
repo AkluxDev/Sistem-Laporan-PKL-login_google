@@ -52,8 +52,56 @@ import './modules/ai_kata_pengantar.js';
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 const DRAFT_KEY = 'draft_laporan_full';
+const ACTIVE_DOC_KEY = 'pkl_active_document_id';
+const LEGACY_IMPORT_KEY = 'pkl_legacy_import_prompted';
+const LOCAL_OWNER_KEY = 'pkl_draft_owner_user_id';
+const CLOUD_AUTOSAVE_DELAY = 2000;
 let _saveTimer = null;
 let isRestoring = false;
+
+const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+const currentUser = window.__PKL_USER || { authenticated: false };
+
+if (!currentUser.authenticated && (window.__PKL_LOGGED_OUT || localStorage.getItem(LOCAL_OWNER_KEY))) {
+    clearLocalWorkspaceSync();
+}
+
+let activeDocumentId = Number(localStorage.getItem(ACTIVE_DOC_KEY) || '') || null;
+let latestCloudDocument = null;
+
+function isCloudEnabled() {
+    return !!currentUser.authenticated;
+}
+
+function clearLocalWorkspaceSync() {
+    try {
+        localStorage.removeItem(DRAFT_KEY);
+        localStorage.removeItem(ACTIVE_DOC_KEY);
+        localStorage.removeItem(LEGACY_IMPORT_KEY);
+        localStorage.removeItem(LOCAL_OWNER_KEY);
+        Object.keys(localStorage)
+            .filter(key => key.startsWith('pkl_img_v2_'))
+            .forEach(key => localStorage.removeItem(key));
+    } catch (err) {
+        console.warn('[logout] gagal membersihkan localStorage:', err);
+    }
+}
+
+async function clearLocalWorkspace() {
+    clearLocalWorkspaceSync();
+    activeDocumentId = null;
+    try {
+        await clearAllImages();
+    } catch (err) {
+        console.warn('[logout] gagal membersihkan IndexedDB gambar:', err);
+    }
+}
+
+function markLocalDraftOwner() {
+    if (currentUser.authenticated && currentUser.id) {
+        localStorage.setItem(LOCAL_OWNER_KEY, String(currentUser.id));
+    }
+}
 
 function autoResizeTextarea(textarea) {
     if (!(textarea instanceof HTMLTextAreaElement)) return;
@@ -73,10 +121,88 @@ function updateWorkspaceIndicators() {
     if (mobile) mobile.textContent = `${step} dari 6`;
 }
 
+function _imageBackups() {
+    const images = {};
+    try {
+        Object.keys(localStorage)
+            .filter(key => key.startsWith('pkl_img_v2_'))
+            .forEach(key => {
+                images[key.slice('pkl_img_v2_'.length)] = localStorage.getItem(key);
+            });
+    } catch (err) {
+        console.warn('[cloud] gagal membaca backup gambar:', err);
+    }
+    return images;
+}
+
+function _restoreImageBackups(draft) {
+    const images = draft?.images || {};
+    if (!images || typeof images !== 'object') return;
+    for (const [imgId, dataUrl] of Object.entries(images)) {
+        if (imgId && dataUrl) {
+            localStorage.setItem(`pkl_img_v2_${imgId}`, dataUrl);
+        }
+    }
+}
+
+function _draftTitle(draft) {
+    const identitas = draft?.identitas || {};
+    const instansi = (identitas.namaInstansi || '').trim();
+    const nama = (identitas.namaLengkap || '').trim();
+    if (instansi) return `Laporan PKL ${instansi}`;
+    if (nama) return `Laporan PKL ${nama}`;
+    return 'Laporan PKL';
+}
+
+function _formatDate(value) {
+    if (!value) return '-';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '-';
+    return new Intl.DateTimeFormat('id-ID', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+    }).format(date);
+}
+
+function _escapeHtml(value) {
+    return String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
+}
+
+async function _cloudFetch(url, options = {}) {
+    const headers = {
+        ...(options.headers || {}),
+        'X-CSRFToken': csrfToken,
+    };
+    const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
+    if (!res.ok) {
+        let message = `HTTP ${res.status}`;
+        try {
+            const json = await res.json();
+            message = json.error || message;
+        } catch {}
+        throw new Error(message);
+    }
+    return res.json();
+}
+
+async function _applyDraftObject(draft) {
+    if (!draft || typeof draft !== 'object') return;
+    _restoreImageBackups(draft);
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    await loadDraft();
+    initAutoResize();
+    updateWorkspaceIndicators();
+}
+
 function _debouncedSave() {
     if (isRestoring) return;
     clearTimeout(_saveTimer);
-    _saveTimer = setTimeout(() => saveDraft(), 400);
+    _saveTimer = setTimeout(() => saveDraft(), CLOUD_AUTOSAVE_DELAY);
 }
 
 async function saveDraft() {
@@ -150,11 +276,20 @@ async function saveDraft() {
             kotaTtd: document.getElementById('kotaTtd')?.value ?? '',
         };
 
+        draft.images = _imageBackups();
+        draft.settings = {
+            activeStep: window.currentStep || 1,
+            updatedAt: new Date().toISOString(),
+        };
+
         localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+        await cloudAutosave(draft);
         
         const indicator = document.getElementById('saveIndicator');
         if (indicator) {
-            indicator.innerHTML = '<i class="bi bi-cloud-check text-success"></i> Autosaved';
+            indicator.innerHTML = isCloudEnabled()
+                ? '<i class="bi bi-cloud-check text-success"></i> Cloud saved'
+                : '<i class="bi bi-device-ssd text-success"></i> Local saved';
             indicator.classList.add('visible');
             setTimeout(() => indicator.classList.remove('visible'), 2000);
         }
@@ -172,6 +307,7 @@ async function loadDraft() {
         if (!draft) { isRestoring = false; return; }
 
         console.log('[loadDraft] Restoring data sections...');
+        _restoreImageBackups(draft);
 
         // 1. Identitas
         try {
@@ -288,6 +424,281 @@ async function loadDraft() {
     }
 }
 
+async function cloudAutosave(draft) {
+    if (!isCloudEnabled() || isRestoring) return;
+    try {
+        const payload = {
+            document_id: activeDocumentId,
+            title: _draftTitle(draft),
+            content_json: draft,
+        };
+        const json = await _cloudFetch('/api/documents/autosave', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (json.document?.id) {
+            activeDocumentId = json.document.id;
+            localStorage.setItem(ACTIVE_DOC_KEY, String(activeDocumentId));
+        }
+    } catch (err) {
+        console.warn('[cloudAutosave] gagal:', err);
+        const indicator = document.getElementById('saveIndicator');
+        if (indicator) {
+            indicator.innerHTML = '<i class="bi bi-cloud-slash text-warning"></i> Cloud pending';
+            indicator.classList.add('visible');
+        }
+    }
+}
+
+async function initCloudWorkspace() {
+    if (!isCloudEnabled()) return;
+    try {
+        const latest = await _cloudFetch('/api/documents/latest');
+        latestCloudDocument = latest.document || null;
+
+        const hasLocalDraft = !!localStorage.getItem(DRAFT_KEY);
+        if (!hasLocalDraft && activeDocumentId) {
+            try {
+                const active = await _cloudFetch(`/api/documents/${activeDocumentId}`);
+                if (active.document) {
+                    await _applyDraftObject(active.document.content_json || {});
+                    return;
+                }
+            } catch {
+                localStorage.removeItem(ACTIVE_DOC_KEY);
+                activeDocumentId = null;
+            }
+        }
+
+        if (latestCloudDocument && !(hasLocalDraft && activeDocumentId === latestCloudDocument.id)) {
+            document.getElementById('cloudRestoreTitle').textContent = latestCloudDocument.title || 'Laporan PKL';
+            document.getElementById('cloudRestoreUpdated').textContent = _formatDate(latestCloudDocument.updated_at);
+            window.bootstrap?.Modal.getOrCreateInstance(document.getElementById('modalCloudRestore')).show();
+        } else if (hasLocalDraft && !localStorage.getItem(LEGACY_IMPORT_KEY)) {
+            window.bootstrap?.Modal.getOrCreateInstance(document.getElementById('modalLegacyImport')).show();
+            localStorage.setItem(LEGACY_IMPORT_KEY, '1');
+        }
+
+        if (window.__PKL_OPEN_DOCUMENTS) {
+            openDocumentsDashboard();
+        }
+    } catch (err) {
+        console.warn('[cloud] gagal init workspace:', err);
+    }
+}
+
+async function restoreLatestCloudDocument() {
+    if (!latestCloudDocument) return;
+    activeDocumentId = latestCloudDocument.id;
+    localStorage.setItem(ACTIVE_DOC_KEY, String(activeDocumentId));
+    await _applyDraftObject(latestCloudDocument.content_json || {});
+    window.bootstrap?.Modal.getInstance(document.getElementById('modalCloudRestore'))?.hide();
+}
+
+async function startNewCloudDocument() {
+    activeDocumentId = null;
+    localStorage.removeItem(ACTIVE_DOC_KEY);
+    localStorage.removeItem(DRAFT_KEY);
+    await clearAllImages();
+    window.bootstrap?.Modal.getInstance(document.getElementById('modalCloudRestore'))?.hide();
+    window.location.reload();
+}
+
+async function importLegacyDraftToAccount() {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return;
+    try {
+        const draft = JSON.parse(raw);
+        draft.images = draft.images || _imageBackups();
+        const json = await _cloudFetch('/api/documents', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: _draftTitle(draft), content_json: draft }),
+        });
+        activeDocumentId = json.document.id;
+        localStorage.setItem(ACTIVE_DOC_KEY, String(activeDocumentId));
+        window.bootstrap?.Modal.getInstance(document.getElementById('modalLegacyImport'))?.hide();
+        showToast('Draft lokal berhasil diimport ke akun Google.', 'success');
+    } catch (err) {
+        showToast(`Gagal import draft: ${err.message}`, 'danger');
+    }
+}
+
+async function openDocumentsDashboard() {
+    if (!isCloudEnabled()) {
+        window.location.href = '/login/google';
+        return;
+    }
+    window.bootstrap?.Modal.getOrCreateInstance(document.getElementById('modalDocuments')).show();
+    await refreshDocumentsDashboard();
+}
+
+async function refreshDocumentsDashboard() {
+    const tbody = document.getElementById('documentsTableBody');
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="5" class="text-muted text-center py-4">Memuat dokumen...</td></tr>';
+    try {
+        const json = await _cloudFetch('/api/documents');
+        const docs = json.documents || [];
+        if (!docs.length) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-muted text-center py-4">Belum ada dokumen tersimpan.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = docs.map(doc => {
+            const encodedTitle = encodeURIComponent(doc.title || 'Laporan PKL');
+            return `
+            <tr>
+                <td>
+                    <div class="fw-bold">${_escapeHtml(doc.title)}</div>
+                    ${doc.id === activeDocumentId ? '<div class="small text-success">Sedang dibuka</div>' : ''}
+                </td>
+                <td>${_escapeHtml(_formatDate(doc.created_at))}</td>
+                <td>${_escapeHtml(_formatDate(doc.updated_at))}</td>
+                <td><span class="badge text-bg-success">${_escapeHtml(doc.status || 'Autosaved')}</span></td>
+                <td class="text-end">
+                    <div class="document-action-group">
+                        <button class="btn btn-sm btn-primary" type="button" onclick="window.openCloudDocument(${doc.id})">Buka</button>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" onclick="window.renameCloudDocument(${doc.id}, decodeURIComponent('${encodedTitle}'))">Rename</button>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" onclick="window.duplicateCloudDocument(${doc.id})">Duplikat</button>
+                        
+                        <button class="btn-delete-uiverse" type="button" onclick="window.deleteCloudDocument(${doc.id})">
+                            <svg viewBox="0 0 448 512" class="svgIcon">
+                                <path d="M135.2 17.7L128 32H32C14.3 32 0 46.3 0 64S14.3 96 32 96H416c17.7 0 32-14.3 32-32s-14.3-32-32-32H320l-7.2-14.3C307.4 6.8 296.3 0 284.2 0H163.8c-12.1 0-23.2 6.8-28.6 17.7zM416 128H32L53.2 467c1.6 25.3 22.6 45 47.9 45H346.9c25.3 0 46.3-19.7 47.9-45L416 128z"></path>
+                            </svg>
+                        </button>
+                    </div>
+                </td>
+            </tr>
+        `;
+        }).join('');
+    } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="5" class="text-danger text-center py-4">${_escapeHtml(err.message)}</td></tr>`;
+    }
+}
+
+async function openCloudDocument(documentId) {
+    try {
+        const json = await _cloudFetch(`/api/documents/${documentId}`);
+        const doc = json.document;
+        activeDocumentId = doc.id;
+        localStorage.setItem(ACTIVE_DOC_KEY, String(activeDocumentId));
+        await _applyDraftObject(doc.content_json || {});
+        window.bootstrap?.Modal.getInstance(document.getElementById('modalDocuments'))?.hide();
+        showToast('Dokumen berhasil dibuka.', 'success');
+    } catch (err) {
+        showToast(`Gagal membuka dokumen: ${err.message}`, 'danger');
+    }
+}
+
+async function createCloudDocument() {
+    try {
+        const json = await _cloudFetch('/api/documents', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Laporan PKL Baru', content_json: {} }),
+        });
+        activeDocumentId = json.document.id;
+        localStorage.setItem(ACTIVE_DOC_KEY, String(activeDocumentId));
+        localStorage.removeItem(DRAFT_KEY);
+        await clearAllImages();
+        window.location.reload();
+    } catch (err) {
+        showToast(`Gagal membuat dokumen: ${err.message}`, 'danger');
+    }
+}
+
+async function renameCloudDocument(documentId, currentTitle = '') {
+    const title = prompt('Nama dokumen:', currentTitle || 'Laporan PKL');
+    if (!title) return;
+    try {
+        await _cloudFetch(`/api/documents/${documentId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title }),
+        });
+        await refreshDocumentsDashboard();
+    } catch (err) {
+        showToast(`Gagal rename dokumen: ${err.message}`, 'danger');
+    }
+}
+
+async function duplicateCloudDocument(documentId) {
+    try {
+        await _cloudFetch(`/api/documents/${documentId}/duplicate`, { method: 'POST' });
+        await refreshDocumentsDashboard();
+        showToast('Dokumen berhasil diduplikat.', 'success');
+    } catch (err) {
+        showToast(`Gagal duplikat dokumen: ${err.message}`, 'danger');
+    }
+}
+
+async function deleteCloudDocument(documentId) {
+    if (!confirm('Hapus dokumen ini?')) return;
+    try {
+        await _cloudFetch(`/api/documents/${documentId}`, { method: 'DELETE' });
+        if (activeDocumentId === documentId) {
+            activeDocumentId = null;
+            localStorage.removeItem(ACTIVE_DOC_KEY);
+        }
+        await refreshDocumentsDashboard();
+    } catch (err) {
+        showToast(`Gagal hapus dokumen: ${err.message}`, 'danger');
+    }
+}
+
+async function exportCurrentBackup() {
+    try {
+        await saveDraft();
+        const raw = localStorage.getItem(DRAFT_KEY);
+        const draft = raw ? JSON.parse(raw) : {};
+        draft.images = draft.images || _imageBackups();
+        const payload = {
+            title: _draftTitle(draft),
+            exported_at: new Date().toISOString(),
+            content_json: draft,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const safe = payload.title.replace(/[^\w\-]+/g, '_').slice(0, 60) || 'backup_laporan_pkl';
+        const a = Object.assign(document.createElement('a'), {
+            href: url,
+            download: `${safe}.json`,
+        });
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+    } catch (err) {
+        showToast(`Gagal export backup: ${err.message}`, 'danger');
+    }
+}
+
+async function importBackupFile(file) {
+    if (!file) return;
+    try {
+        const payload = JSON.parse(await file.text());
+        const content = payload.content_json || payload;
+        if (!content || typeof content !== 'object') throw new Error('Format backup tidak valid.');
+
+        if (isCloudEnabled()) {
+            const json = await _cloudFetch('/api/documents/import', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: payload.title || _draftTitle(content), content_json: content }),
+            });
+            activeDocumentId = json.document.id;
+            localStorage.setItem(ACTIVE_DOC_KEY, String(activeDocumentId));
+        }
+
+        await _applyDraftObject(content);
+        if (isCloudEnabled()) await refreshDocumentsDashboard();
+        showToast('Backup berhasil diimport.', 'success');
+    } catch (err) {
+        showToast(`Gagal import backup: ${err.message}`, 'danger');
+    }
+}
+
 function _restoreCheckbox(id, cardId, val) {
     const el = document.getElementById(id); if (el) el.checked = !!val;
     const card = document.getElementById(cardId); if (card) card.classList.toggle('selected', !!val);
@@ -315,6 +726,16 @@ Object.assign(window, {
             if (window._generateLaporanInternal) return window._generateLaporanInternal(isi, format || 'docx');
         });
     },
+    openDocumentsDashboard,
+    restoreLatestCloudDocument,
+    startNewCloudDocument,
+    importLegacyDraftToAccount,
+    createCloudDocument,
+    openCloudDocument,
+    renameCloudDocument,
+    duplicateCloudDocument,
+    deleteCloudDocument,
+    exportCurrentBackup,
     tambahRujukan, hapusRujukan,
     handleCoverImageSelect, removeCoverImage, toggleOptionCard,
     openDownloadModal, downloadGenerated,
@@ -351,7 +772,8 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('click', (e) => {
-    if (e.target.closest('button') && (e.target.innerText?.includes('Tambah') || e.target.innerText?.includes('Hapus'))) {
+    const text = e.target.innerText || e.target.closest('button, .menu-item')?.innerText || '';
+    if (text.includes('Tambah') || text.includes('Hapus') || text.includes('Duplikat')) {
         setTimeout(() => saveDraft(), 300);
     }
 });
@@ -401,6 +823,13 @@ document.addEventListener('DOMContentLoaded', () => {
     loadDraft().finally(() => {
         initAutoResize();
         updateWorkspaceIndicators();
+        initCloudWorkspace();
+    });
+
+    document.getElementById('backupImportInput')?.addEventListener('change', (event) => {
+        importBackupFile(event.target.files?.[0]).finally(() => {
+            event.target.value = '';
+        });
     });
 });
 

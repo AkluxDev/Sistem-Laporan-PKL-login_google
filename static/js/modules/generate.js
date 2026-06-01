@@ -120,13 +120,14 @@ export async function collectFormDataAsync() {
 }
 
 function _buildFetch(data, coverFile) {
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
     if (data.buat_cover && coverFile) {
         const fd = new FormData();
         fd.append('data', JSON.stringify(data));
         fd.append('cover_image', coverFile);
-        return { method: 'POST', body: fd };
+        return { method: 'POST', headers: { 'X-CSRFToken': csrfToken }, body: fd };
     }
-    return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
+    return { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken }, body: JSON.stringify(data) };
 }
 
 async function _download(res, nama, format = 'docx') {
