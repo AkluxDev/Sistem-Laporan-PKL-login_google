@@ -8,15 +8,17 @@
     <meta name="description" content="Buat laporan PKL profesional format Word (.docx) secara otomatis. Isi formulir, generate, dan download dalam hitungan detik.">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <script>
-      window.__PKL_USER = {{ current_user_payload|tojson }};
-      window.__PKL_GOOGLE_READY = {{ google_login_configured|tojson }};
-      window.__PKL_OPEN_DOCUMENTS = {{ (open_documents_on_load|default(false))|tojson }};
-      window.__PKL_LOGGED_OUT = {{ logged_out|tojson }};
+      // Render payload sebagai JSON string agar parser editor (VSCode) lebih stabil
+      window.__PKL_USER = JSON.parse({{ current_user_payload|tojson }});
+      window.__PKL_GOOGLE_READY = JSON.parse({{ google_login_configured|tojson }});
+      window.__PKL_OPEN_DOCUMENTS = JSON.parse({{ (open_documents_on_load|default(false))|tojson }});
+      window.__PKL_LOGGED_OUT = JSON.parse({{ logged_out|tojson }});
     </script>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/isi_laporan.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}">
 </head>
 <body>
 <nav class="navbar-custom">
@@ -37,7 +39,7 @@
 
             {% if current_user.is_authenticated %}
             <!-- Tombol Dashboard (Modern Minimalis Outline) -->
-            <button type="button" class="Documents-btn d-none d-md-inline-flex" onclick="window.openDocumentsDashboard?.()">
+<button type="button" class="Documents-btn d-none d-md-inline-flex" onclick="window.openDocumentsDashboard && window.openDocumentsDashboard()">
                 <span class="folderContainer">
                     <svg class="fileBack" width="146" height="113" viewBox="0 0 146 113" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M0 4C0 1.79086 1.79086 0 4 0H50.3802C51.8285 0 53.2056 0.627965 54.1553 1.72142L64.3303 13.4371C65.2799 14.5306 66.657 15.1585 68.1053 15.1585H141.509C143.718 15.1585 145.509 16.9494 145.509 19.1585V109C145.509 111.209 143.718 113 141.509 113H3.99999C1.79085 113 0 111.209 0 109V4Z" fill="url(#brandFolderBack)"></path>
@@ -92,9 +94,9 @@
                     </li>
                     <li><hr class="dropdown-divider my-1"></li>
                     <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#modalProfile"><i class="bi bi-person-circle text-muted me-2"></i>Profil Saya</button></li>
-                    <li><button class="dropdown-item" type="button" onclick="window.openDocumentsDashboard?.()"><i class="bi bi-folder2-open text-muted me-2"></i>Dokumen Saya</button></li>
-                    <li><button class="dropdown-item" type="button" onclick="window.exportCurrentBackup?.()"><i class="bi bi-download text-muted me-2"></i>Export Backup</button></li>
-                    <li><button class="dropdown-item" type="button" onclick="document.getElementById('backupImportInput')?.click()"><i class="bi bi-upload text-muted me-2"></i>Import Backup</button></li>
+<li><button class="dropdown-item" type="button" onclick="window.openDocumentsDashboard && window.openDocumentsDashboard()"><i class="bi bi-folder2-open text-muted me-2"></i>Dokumen Saya</button></li>
+<li><button class="dropdown-item" type="button" onclick="window.exportCurrentBackup && window.exportCurrentBackup()"><i class="bi bi-download text-muted me-2"></i>Export Backup</button></li>
+<li><button class="dropdown-item" type="button" onclick="document.getElementById('backupImportInput') && document.getElementById('backupImportInput').click()"><i class="bi bi-upload text-muted me-2"></i>Import Backup</button></li>
                     <li><hr class="dropdown-divider my-1"></li>
                     <li>
                         <form method="post" action="{{ url_for('logout') }}" class="m-0" data-logout-form>
@@ -703,7 +705,7 @@
                                 <button type="button" class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#modalResetData">
                                     <i class="bi bi-trash3 me-1"></i> Hapus Semua Data
                                 </button>
-                                <button class="btn btn-generate" onclick="generateLaporan()" id="btnGenerateFinal">
+                                    <button class="btn btn-generate" onclick="window.generateLaporan && window.generateLaporan()" id="btnGenerateFinal">
                                     <span class="spinner-border d-none me-2" id="btnGenerateSpinner2" role="status"></span>
                                     <span id="btnGenerateLabel2">
                                         <i class="bi bi-download me-2"></i>
@@ -730,7 +732,84 @@
 
 <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toastContainer"></div>
 
+<!-- generate-loading-panel: overlay progress pembuatan laporan -->
+<div class="generate-loading-panel d-none" id="generateLoadingPanel" data-state="idle" aria-live="polite" aria-label="Status pembuatan laporan">
+  <div class="generate-loader-card" role="dialog" aria-modal="true" aria-labelledby="generateLoaderTitle">
+
+    <div class="generate-state generate-state-loading">
+      <div class="generate-printer-scene" aria-hidden="true">
+        <div class="generate-printer">
+          <div class="printer-paper-window">
+            <div class="printer-paper" id="generateProgressPaper">
+              <span></span>
+              <span></span>
+              <span></span>
+              <span></span>
+              <span></span>
+            </div>
+          </div>
+          <div class="printer-top">
+            <div class="printer-cartridge"></div>
+            <div class="printer-light"></div>
+          </div>
+          <div class="printer-body">
+            <div class="printer-slot"></div>
+            <div class="printer-keys">
+              <span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="generate-loader-copy">
+        <p class="generate-eyebrow">Generate laporan</p>
+        <h3 id="generateLoaderTitle">Sedang membuat laporan...</h3>
+        <p id="generateProgressMessage">Mempersiapkan dokumen...</p>
+        <div class="generate-progress-text">Progress <span id="generateProgressValue">0</span>%</div>
+      </div>
+    </div>
+
+    <div class="generate-state generate-state-success" aria-hidden="true">
+      <div class="generate-success-icon" aria-hidden="true">
+        <svg viewBox="0 0 64 64" role="img" focusable="false">
+          <circle cx="32" cy="32" r="28"></circle>
+          <path d="M20 33.5 28.2 41 45 23"></path>
+        </svg>
+      </div>
+      <div class="generate-loader-copy">
+        <p class="generate-eyebrow">Selesai</p>
+        <h3>Dokumen berhasil dibuat</h3>
+        <p>Laporan PKL berhasil digenerate dan siap diunduh.</p>
+      </div>
+    </div>
+
+    <div class="generate-state generate-state-error" aria-hidden="true">
+      <div class="generate-error-icon" aria-hidden="true">
+        <svg viewBox="0 0 64 64" role="img" focusable="false">
+          <path d="M32 8 58 54H6L32 8Z"></path>
+          <path d="M32 24v14"></path>
+          <path d="M32 46h.01"></path>
+        </svg>
+      </div>
+      <div class="generate-loader-copy">
+        <p class="generate-eyebrow">Generate gagal</p>
+        <h3>Dokumen belum bisa dibuat</h3>
+        <p id="generateErrorMessage">Terjadi kesalahan saat membuat laporan.</p>
+      </div>
+      <div class="generate-error-actions">
+<button type="button" class="btn btn-outline-custom" onclick="window.closeGenerateOverlay && window.closeGenerateOverlay()">Tutup</button>
+        <button type="button" class="btn btn-primary-custom" onclick="window.retryGenerateDocument && window.retryGenerateDocument()">Coba Lagi</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+
+
 <div class="modal fade download-modal" id="modalDownloadFormat" tabindex="-1" aria-labelledby="modalDownloadFormatLabel" aria-hidden="true">
+
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content download-modal-content">
       <div class="modal-header">
@@ -819,8 +898,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-outline-secondary" onclick="window.startNewCloudDocument?.()">Buat Baru</button>
-        <button type="button" class="btn btn-primary" onclick="window.restoreLatestCloudDocument?.()"><i class="bi bi-cloud-arrow-down me-1"></i>Restore</button>
+<button type="button" class="btn btn-outline-secondary" onclick="window.startNewCloudDocument && window.startNewCloudDocument()">Buat Baru</button>
+        <button type="button" class="btn btn-primary" onclick="window.restoreLatestCloudDocument && window.restoreLatestCloudDocument()"><i class="bi bi-cloud-arrow-down me-1"></i>Restore</button>
       </div>
     </div>
   </div>
@@ -838,7 +917,7 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Nanti</button>
-        <button type="button" class="btn btn-warning" onclick="window.importLegacyDraftToAccount?.()">Import ke Akun Saya</button>
+<button type="button" class="btn btn-warning" onclick="window.importLegacyDraftToAccount && window.importLegacyDraftToAccount()">Import ke Akun Saya</button>
       </div>
     </div>
   </div>
@@ -856,9 +935,9 @@
       </div>
       <div class="modal-body">
         <div class="d-flex flex-wrap gap-2 mb-3">
-          <button type="button" class="btn btn-primary btn-sm" onclick="window.createCloudDocument?.()"><i class="bi bi-plus-circle me-1"></i>Dokumen Baru</button>
-          <button type="button" class="btn btn-outline-secondary btn-sm" onclick="window.exportCurrentBackup?.()"><i class="bi bi-download me-1"></i>Export Backup</button>
-          <button type="button" class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('backupImportInput')?.click()"><i class="bi bi-upload me-1"></i>Import Backup</button>
+<button type="button" class="btn btn-primary btn-sm" onclick="window.createCloudDocument && window.createCloudDocument()"><i class="bi bi-plus-circle me-1"></i>Dokumen Baru</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" onclick="window.exportCurrentBackup && window.exportCurrentBackup()"><i class="bi bi-download me-1"></i>Export Backup</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" onclick="document.getElementById('backupImportInput') && document.getElementById('backupImportInput').click()"><i class="bi bi-upload me-1"></i>Import Backup</button>
         </div>
         <div class="table-responsive">
           <table class="table align-middle document-table">

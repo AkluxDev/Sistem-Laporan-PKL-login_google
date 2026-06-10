@@ -285,19 +285,24 @@ function renderSidebar() {
             const itemEl = _createTreeNodeEl(item, 2, sub.id);
             contentContainer.appendChild(itemEl);
             
-            // Recursive List Item in Sidebar
+            // Recursive List Item in Sidebar - BENAR: nested ke parent masing-masing
             if (item.type === TYPE.LIST && !item.collapsed) {
               const listContainer = itemEl.querySelector('.isi-tree-children');
-              const renderNested = (listItems, level, currentParentId) => {
-                (listItems || []).forEach((li, idx) => {
-                  const liEl = _createTreeNodeEl(li, level + 3, currentParentId);
-                  listContainer.appendChild(liEl);
+              const renderNested = (listItems, parentEl, currentParentId) => {
+                (listItems || []).forEach((li) => {
+                  const liEl = _createTreeNodeEl(li, 3, currentParentId);
+                  // Pasang ke container PARENT-nya, bukan ke listContainer root
+                  parentEl.appendChild(liEl);
+                  // Jika li punya children, pasang ke .isi-tree-children milik liEl sendiri
                   if (!li.collapsed && li.children?.length) {
-                    renderNested(li.children, level + 1, li.id);
+                    const liChildContainer = liEl.querySelector('.isi-tree-children');
+                    if (liChildContainer) {
+                      renderNested(li.children, liChildContainer, li.id);
+                    }
                   }
                 });
               };
-              renderNested(item.items, 0, item.id);
+              renderNested(item.items, listContainer, item.id);
             }
           });
         }
@@ -359,6 +364,7 @@ function _createTreeNodeEl(node, level, parentId = null) {
   el.innerHTML = `
     <div class="tree-row" onclick="selectNode('${node.id}')">
       <div class="tree-row-left">
+        <i class="bi bi-grip-vertical tree-handle" title="Tahan dan geser untuk memindahkan"></i>
         ${chevron}
         <span class="tree-icon">${iconForType(type)}</span>
         <span class="tree-title">${prefix}${escapeHtml(title)}</span>
@@ -1311,15 +1317,21 @@ function _initSidebarSortables() {
   // Sortable Level 0: BAB Utama
   _sortInstances.bab = new Sortable(sidebar, {
     group: 'sidebar-babs',
-    animation: 180,
-    handle: '.tree-row',
+    animation: 220,
+    handle: '.tree-handle',
     draggable: '.isi-tree-bab',
     ghostClass: 'sortable-ghost',
     chosenClass: 'sortable-chosen',
     dragClass: 'sortable-drag',
     onEnd: (evt) => {
       if (evt.oldIndex === evt.newIndex) return;
-      // Mutasi State Array Posisi Bab Utama
+      
+      if (!evt.item.classList.contains('isi-tree-bab')) {
+        console.warn('[D&D Level 0] BAB Sortable ignored non-bab item drop');
+        renderSidebar();
+        return;
+      }
+
       const [movedBab] = docState.tree.splice(evt.oldIndex, 1);
       docState.tree.splice(evt.newIndex, 0, movedBab);
       
@@ -1329,46 +1341,55 @@ function _initSidebarSortables() {
     }
   });
 
-  // Sortable Level 1: Subbab di dalam setiap BAB
+  // Sortable Level 1: Subbab di dalam BAB
   document.querySelectorAll('.isi-tree-bab > .isi-tree-children').forEach(el => {
     const babId = el.closest('.isi-tree-node')?.dataset.id;
     if (!babId) return;
 
     _sortInstances.sub[babId] = new Sortable(el, {
       group: 'sidebar-subs',
-      animation: 180,
-      handle: '.tree-row',
+      animation: 220,
+      handle: '.tree-handle',
       draggable: '.isi-tree-subbab',
       ghostClass: 'sortable-ghost',
+      chosenClass: 'sortable-chosen',
       fallbackOnBody: true,
       swapThreshold: 0.65,
       onEnd: (evt) => {
-        const fromBabId = evt.from.closest('.isi-tree-bab')?.dataset.id;
-        const toBabId = evt.to.closest('.isi-tree-bab')?.dataset.id;
-        if (!fromBabId || !toBabId) return;
+        if (!evt.to) { renderSidebar(); return; }
 
-        const fromBab = findNode(fromBabId);
-        const toBab = findNode(toBabId);
-        if (!fromBab || !toBab) return;
+        const fromParentNode = evt.from.closest('.isi-tree-node');
+        const toParentNode = evt.to.closest('.isi-tree-node');
+        
+        const sourceId = evt.item.dataset.id;
+        const sourceParentId = fromParentNode?.dataset.id;
+        const targetParentId = toParentNode?.dataset.id;
 
-        const movedNodeId = evt.item.dataset.id;
-        const result = removeNodeFromState(docState.tree, movedNodeId);
+        if (!toParentNode || toParentNode.dataset.type !== TYPE.BAB) {
+          console.warn('[D&D Level 1] Aborted: Subbab must stay inside a BAB');
+          renderSidebar();
+          return;
+        }
+
+        const result = removeNodeFromState(docState.tree, sourceId);
         if (!result) return;
 
-        toBab.children = toBab.children || [];
-        // Hitung posisi insert indeks berdasarkan susunan element DOM riil saat drop selesai
-        const targetIds = Array.from(evt.to.querySelectorAll(':scope > .isi-tree-subbab')).map(el => el.dataset.id);
-        let insertIdx = targetIds.indexOf(movedNodeId);
-        if (insertIdx === -1) insertIdx = toBab.children.length;
+        const targetParent = findNode(targetParentId);
+        if (!targetParent || targetParent.type !== TYPE.BAB) {
+          renderSidebar();
+          return;
+        }
 
-        toBab.children.splice(insertIdx, 0, result.node);
+        targetParent.children = targetParent.children || [];
+        const targetIds = Array.from(evt.to.querySelectorAll(':scope > .isi-tree-subbab')).map(el => el.dataset.id);
+        let insertIdx = targetIds.indexOf(sourceId);
+        if (insertIdx === -1) insertIdx = targetParent.children.length;
+
+        targetParent.children.splice(insertIdx, 0, result.node);
 
         _updateHierarchyMetadata();
         renderSidebar();
-        // Cegah kehilangan fokus dengan mengecek selectedId
-        if (uiState.selectedId === movedNodeId) {
-          renderEditor(); 
-        }
+        if (uiState.selectedId === sourceId) renderEditor();
         _debouncedSave();
       }
     });
@@ -1381,33 +1402,117 @@ function _initSidebarSortables() {
 
     _sortInstances.content[subId] = new Sortable(el, {
       group: 'sidebar-contents',
-      animation: 180,
-      handle: '.tree-row',
+      animation: 220,
+      handle: '.tree-handle',
       draggable: '.level-2',
       ghostClass: 'sortable-ghost',
+      chosenClass: 'sortable-chosen',
       onEnd: (evt) => {
-        const fromSubId = evt.from.closest('.isi-tree-subbab')?.dataset.id;
-        const toSubId = evt.to.closest('.isi-tree-subbab')?.dataset.id;
-        if (!fromSubId || !toSubId) return;
+        if (!evt.to) { renderSidebar(); return; }
 
-        const fromSub = findNode(fromSubId);
-        const toSub = findNode(toSubId);
-        if (!fromSub || !toSub) return;
+        const fromParentNode = evt.from.closest('.isi-tree-node');
+        const toParentNode = evt.to.closest('.isi-tree-node');
+        
+        const sourceId = evt.item.dataset.id;
+        const sourceParentId = fromParentNode?.dataset.id;
+        const targetParentId = toParentNode?.dataset.id;
+
+        if (!toParentNode || toParentNode.dataset.type !== TYPE.SUBBAB) {
+          console.warn('[D&D Level 2] Aborted: Content must stay inside a Subbab');
+          renderSidebar();
+          return;
+        }
 
         const movedItemId = evt.item.dataset.id;
         const result = removeNodeFromState(docState.tree, movedItemId);
         if (!result) return;
 
-        toSub.children = toSub.children || [];
-        const targetIds = Array.from(evt.to.querySelectorAll(':scope > .level-2')).map(el => el.dataset.id);
-        let insertIdx = targetIds.indexOf(movedItemId);
-        if (insertIdx === -1) insertIdx = toSub.children.length;
+        const targetParent = findNode(targetParentId);
+        if (!targetParent) {
+          renderSidebar(); 
+          return;
+        }
 
-        toSub.children.splice(insertIdx, 0, result.node);
+        targetParent.children = targetParent.children || [];
+        const targetIds = Array.from(evt.to.querySelectorAll(':scope > [data-id]')).map(el => el.dataset.id);
+        let insertIdx = targetIds.indexOf(movedItemId);
+        if (insertIdx === -1) insertIdx = targetParent.children.length;
+
+        targetParent.children.splice(insertIdx, 0, result.node);
 
         renderSidebar();
-        if (uiState.selectedId === movedItemId || uiState.selectedId === toSubId || uiState.selectedId === fromSubId) {
+        if (uiState.selectedId === movedItemId || uiState.selectedId === targetParentId || uiState.selectedId === sourceParentId) renderEditor();
+        _debouncedSave();
+      }
+    });
+  });
+
+  // Sortable Level 3+: List Items (Supports moving between levels and other list blocks)
+  document.querySelectorAll('.isi-tree-list .isi-tree-children, .isi-tree-list-item .isi-tree-children').forEach(el => {
+    const parentNode = el.closest('.isi-tree-node');
+    const parentId = parentNode?.dataset.id;
+    if (!parentId) return;
+
+    const instId = `sort_${parentId}`;
+    _sortInstances.content[instId] = new Sortable(el, {
+      group: 'sidebar-list-items',
+      animation: 220,
+      handle: '.tree-handle',
+      draggable: '.isi-tree-list-item',
+      ghostClass: 'sortable-ghost',
+      chosenClass: 'sortable-chosen',
+      fallbackOnBody: true,
+      onEnd: (evt) => {
+        if (!evt.to) { renderSidebar(); return; }
+
+        const fromParentNode = evt.from.closest('.isi-tree-node');
+        const toParentNode = evt.to.closest('.isi-tree-node');
+        
+        const sourceId = evt.item.dataset.id;
+        const sourceParentId = fromParentNode?.dataset.id;
+        const targetParentId = toParentNode?.dataset.id;
+
+        const targetParent = findNode(targetParentId);
+        if (!targetParent || (targetParent.type !== TYPE.LIST && targetParent.type !== 'list-item')) {
+           renderSidebar();
+           return;
+        }
+
+        const movedNode = findNode(sourceId);
+        if (!movedNode) { renderSidebar(); return; }
+
+        if (isCircularHierarchy(movedNode, targetParentId)) {
+          alert('Tidak bisa memindahkan item ke dalam anaknya sendiri!');
+          renderSidebar();
+          return;
+        }
+
+        const result = removeNodeFromState(docState.tree, sourceId);
+        if (!result) { renderSidebar(); return; }
+
+        let targetArray;
+        if (targetParent.type === TYPE.LIST) {
+          targetParent.items = targetParent.items || [];
+          targetArray = targetParent.items;
+        } else {
+          targetParent.children = targetParent.children || [];
+          targetArray = targetParent.children;
+        }
+
+        const allChildren = Array.from(evt.to.children).filter(child => child.classList.contains('isi-tree-node'));
+        let insertIdx = allChildren.findIndex(child => child.dataset.id === sourceId);
+        if (insertIdx === -1) insertIdx = targetArray.length;
+
+        targetArray.splice(insertIdx, 0, result.node);
+
+        renderSidebar();
+        if (uiState.selectedId === sourceId || uiState.selectedId === sourceParentId || uiState.selectedId === targetParentId) {
           renderEditor();
+        } else {
+          const activeNode = uiState.activeNode;
+          if (activeNode && (activeNode.type === TYPE.LIST || activeNode.type === 'list-item')) {
+            renderEditor();
+          }
         }
         _debouncedSave();
       }
@@ -1450,10 +1555,13 @@ function _initEditorSortables() {
       const activeNode = uiState.activeNode;
       const sInst = new Sortable(childWrapper, {
         group: 'editor-fullview-items',
-        animation: 180,
-        handle: '.editor-view-header', // Hanya drag di header card, bukan input/textarea
+        animation: 250,
+        easing: 'cubic-bezier(0.34,1.56,0.64,1)',
+        handle: '.editor-view-header',
         draggable: '.full-view-child-item',
         ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        dragClass: 'sortable-drag',
         onEnd: (evt) => {
           if (evt.oldIndex === evt.newIndex) return;
           
@@ -1488,16 +1596,17 @@ function _initEditorSortables() {
 
   listContainers.forEach(container => {
     const sInst = new Sortable(container, {
-      group: 'nested-list-items', // Nama grup sama agar bisa saling cross-drop antar level
-      animation: 180,
-      handle: '.list-item-handle', // Drag handle titik enam khusus agar input teks bebas hambatan
+      group: { name: 'nested-list-items', pull: false, put: false },
+      animation: 250,
+      easing: 'cubic-bezier(0.34,1.56,0.64,1)',
+      handle: '.list-item-handle',
       draggable: '.list-item-block',
       ghostClass: 'sortable-ghost',
       chosenClass: 'sortable-chosen',
       dragClass: 'sortable-drag',
-      emptyInsertThreshold: 10,
+      emptyInsertThreshold: 0,
       fallbackOnBody: true,
-      invertSwap: true,
+      swapThreshold: 0.65,
       onStart: (evt) => {
         // Berikan feedback drop zone aktif di seluruh list tree
         document.querySelectorAll('.sortable-list-items').forEach(el => {
